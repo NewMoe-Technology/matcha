@@ -10,6 +10,7 @@ namespace Cafe.Matcha.Utils
     using System.Collections.Generic;
     using System.Net.Http;
     using System.Text;
+    using System.Threading;
     using System.Threading.Tasks;
     using Cafe.Matcha.Constant;
     using Newtonsoft.Json;
@@ -118,11 +119,78 @@ namespace Cafe.Matcha.Utils
             return null;
         }
 
-        public static async Task<HttpResponseMessage> Send(string endpoint, HttpMethod method, RequestHeaders header, HttpContent data)
+        // The caller owns the client, request and response. Exceptions and
+        // cancellation propagate to callers that implement retries or consent checks.
+        // Streaming/sensitive requests log metadata only; logging bodies buffers them.
+        public static async Task<HttpResponseMessage> Send(
+            HttpClient client,
+            HttpRequestMessage request,
+            HttpCompletionOption completionOption,
+            CancellationToken cancellationToken,
+            bool logBodies = false)
+        {
+            try
+            {
+                request.Headers.UserAgent.Clear();
+                request.Headers.UserAgent.ParseAdd($"Cafe.Matcha/{Data.Version}");
+#if DEBUG
+                var uri = request.RequestUri.IsAbsoluteUri
+                    ? request.RequestUri : new Uri(client.BaseAddress, request.RequestUri);
+                Log.Debug(LogType.Request, $"{request.Method} {(logBodies ? uri.ToString() : uri.GetLeftPart(UriPartial.Path))}");
+                if (logBodies && request.Content != null)
+                {
+                    var body = await request.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    Log.Debug(LogType.Request, $"[Content] {body}");
+                }
+#endif
+                var response = await client.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
+#if DEBUG
+                LogResponseHeaders(response.Headers);
+                if (response.Content != null)
+                {
+                    LogResponseHeaders(response.Content.Headers);
+                }
+                if (logBodies && response.Content != null)
+                {
+                    var content = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    Log.Debug(LogType.Request, $"[Response] {response.StatusCode} {content}");
+                }
+                else
+                {
+                    Log.Debug(LogType.Request, $"[Response] {response.StatusCode}");
+                }
+#endif
+                return response;
+            }
+            catch (Exception e)
+            {
+                LogFailure(e);
+                throw;
+            }
+        }
+
+#if DEBUG
+        private static void LogResponseHeaders(System.Net.Http.Headers.HttpHeaders headers)
+        {
+            foreach (var header in headers)
+            {
+                var value = string.Join(", ", header.Value);
+                Log.Debug(LogType.Request, $"[Response Header] {header.Key}: {value.Replace("\r", "\\r").Replace("\n", "\\n")}");
+            }
+        }
+#endif
+
+        [System.Diagnostics.Conditional("DEBUG")]
+        private static void LogFailure(Exception error)
         {
 #if DEBUG
-            Log.Debug(LogType.Request, $"{method} {endpoint}");
+            // Exception messages can contain URLs, credentials or remote content.
+            Log.Error(LogType.Request, $"[Error] {error.GetType().Name}");
 #endif
+        }
+
+        public static async Task<HttpResponseMessage> Send(string endpoint, HttpMethod method, RequestHeaders header, HttpContent data)
+        {
             try
             {
                 var uri = new Uri(endpoint);
@@ -134,7 +202,6 @@ namespace Cafe.Matcha.Utils
                         Method = method
                     };
 
-                    request.Headers.Add("User-Agent", $"Cafe.Matcha/{Data.Version}");
                     if (header != null)
                     {
                         foreach (var pair in header)
@@ -146,26 +213,14 @@ namespace Cafe.Matcha.Utils
                     if (data != null)
                     {
                         request.Content = data;
-#if DEBUG
-                        var body = await data.ReadAsStringAsync();
-                        Log.Debug(LogType.Request, $"[Content] {body}");
-#endif
                     }
 
-                    var res = await client.SendAsync(request);
-#if DEBUG
-                    var content = await res.Content.ReadAsStringAsync();
-                    Log.Debug(LogType.Request, $"[Response] {res.StatusCode} {content}");
-#endif
-
-                    return res;
+                    return await Send(client, request, HttpCompletionOption.ResponseContentRead, CancellationToken.None, logBodies: true);
                 }
             }
-            catch (Exception e)
+            catch (Exception)
             {
-#if DEBUG
-                Log.Error(LogType.Request, $"{e.Message}");
-#endif
+                // Preserve the legacy convenience API's null-on-failure behavior.
                 return null;
             }
         }

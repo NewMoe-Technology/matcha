@@ -105,6 +105,11 @@ namespace Cafe.Matcha.Models
 
     public class ConfigOverlay : BindingTarget
     {
+        [JsonProperty("fishingFloat")]
+        public bool FishingFloat { get; set; } = false;
+        [JsonProperty("fishingFloatAuth")]
+        public string FishingFloatAuth { get; set; }
+
         [JsonProperty("universalis")]
         public bool Universalis { get; set; } = false;
     }
